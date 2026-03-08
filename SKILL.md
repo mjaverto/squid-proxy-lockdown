@@ -1,91 +1,105 @@
 ---
 name: squid-proxy-lockdown
-description: Set up Squid proxy on an Ubuntu VM to monitor and lock down outbound network traffic from an OpenClaw agent. Use when setting up traffic monitoring (Phase 1), building an allowlist from observed traffic (Phase 2), or flipping to deny-by-default mode (Phase 3). Covers install, SSL bump config, iptables transparent proxy, telemetry blocklists, community blocklists, and allowlist management.
+description: Set up Squid proxy on an Ubuntu VM to monitor and lock down outbound network traffic from an OpenClaw agent. Use when setting up traffic monitoring, reviewing daily traffic reports, enabling blocklists, or flipping to deny-by-default mode. Default install is fully transparent — logs everything, blocks nothing. User explicitly enables blocking after reviewing reports.
 ---
 
 # squid-proxy-lockdown
 
-Three-phase approach to securing outbound traffic on an OpenClaw Ubuntu VM.
+Monitors and optionally locks down outbound network traffic from an OpenClaw VM using Squid.
 
-- **Phase 1 — Monitor**: Install Squid, log everything, block nothing
-- **Phase 2 — Blocklists**: Apply telemetry + community blocklists while still wide-open
-- **Phase 3 — Deny-by-default**: Flip to allowlist-only mode
+**Default behavior: fully transparent. Nothing is blocked. All traffic is logged.**
+
+The workflow is:
+1. Install (monitor mode — log everything, block nothing)
+2. Run `daily-report.sh` for a few days to see what your agent actually calls
+3. When ready, run `enable-blocking.sh` to activate telemetry + community blocklists
+4. Optionally: flip to full deny-by-default using `references/squid.conf`
 
 ## Critical gotchas
 
-1. **Install `squid-openssl`, not `squid`** — Ubuntu's default package lacks SSL support; ssl-bump will fail silently
-2. **Set up SSH recovery before touching iptables** — a broken transparent redirect kills the agent immediately
-3. **Blocklist update script must fetch as the proxy user (uid 13)** — regular user curl gets intercepted by its own iptables rules
-4. **Recovery commands** if Squid breaks connectivity:
+1. **Install `squid-openssl`, not `squid`** — Ubuntu's default package lacks SSL support; ssl-bump fails silently
+2. **Have SSH recovery ready before touching iptables** — a broken transparent redirect kills the agent immediately
+3. **Blocklist fetch script must run as proxy user (uid 13)** — regular curl gets intercepted by its own iptables rules
+4. **Recovery if connectivity breaks:**
    ```bash
    sudo iptables -t nat -F OUTPUT
    sudo systemctl stop squid
    systemctl --user restart openclaw-gateway
    ```
 
-## Phase 1: Install and monitor
+## Step 1: Install (monitor mode)
 
 ```bash
-bash scripts/install.sh
+sudo bash scripts/install.sh
 ```
 
-This script:
-- Installs `squid-openssl`
-- Generates a self-signed CA cert for SSL bump
-- Writes the base squid.conf (explicit proxy on 3128, intercept on 3129/3130)
-- Sets iptables rules to redirect all port 80/443 traffic through Squid
-- Starts Squid and enables it on boot
+After install, Squid is running in fully transparent monitor mode. **Nothing is blocked.** All outbound HTTP/HTTPS traffic is logged to `/var/log/squid/access.log`.
 
-After install, verify traffic is flowing through the proxy:
+Confirm it's working:
 ```bash
 sudo tail -f /var/log/squid/access.log
 ```
 
-To see top destinations:
-```bash
-sudo awk '{print $7}' /var/log/squid/access.log | sort | uniq -c | sort -rn | head -20
-```
+## Step 2: Review daily reports
 
-## Phase 2: Apply blocklists
-
-Copy reference files into place and set up nightly updates:
+Run this each morning for a few days to see where your agent is calling:
 
 ```bash
-sudo cp references/telemetry-blocklist.conf /etc/squid/telemetry-blocklist.conf
-sudo squid -k reconfigure
-
-# Set up nightly community blocklist updates (runs as root via cron)
-sudo cp scripts/update-blocklists.sh /usr/local/bin/update-squid-blocklists.sh
-sudo chmod +x /usr/local/bin/update-squid-blocklists.sh
-sudo /usr/local/bin/update-squid-blocklists.sh   # run once immediately
-echo "15 2 * * * root /usr/local/bin/update-squid-blocklists.sh" | sudo tee /etc/cron.d/squid-blocklists
+bash scripts/daily-report.sh
 ```
 
-Blocklist sources (fetched nightly):
-- [Hagezi DNS Blocklists](https://github.com/hagezi/dns-blocklists) — pro tier + native OS telemetry (Apple, Microsoft, Amazon)
-- [StevenBlack/hosts](https://github.com/StevenBlack/hosts) — unified ads, trackers, and malware domains
+The report shows the top 30 destinations, request counts, and result codes. Every report ends with a reminder that nothing is blocked and instructions for when you're ready to enable blocking.
 
-Combined output: ~460k unique domains.
+Set up a daily cron to deliver the report automatically:
+```bash
+echo "0 7 * * * root bash /path/to/scripts/daily-report.sh >> /var/log/squid/daily-report.log 2>&1" | sudo tee /etc/cron.d/squid-daily-report
+```
 
-## Phase 3: Deny-by-default
+## Step 3: Enable blocking (when ready)
 
-Build your allowlist from observed traffic, then flip the config.
+After reviewing a few days of reports:
 
-1. Generate an allowlist draft from access logs:
+```bash
+sudo bash scripts/enable-blocking.sh
+```
+
+This enables:
+- **Telemetry blocklist** (`telemetry-blocklist.conf`) — Datadog, Sentry, Segment, Mixpanel, and ~20 other known telemetry services
+- **Community blocklist** (~460k domains from Hagezi + StevenBlack) — ads, trackers, malware
+
+Everything else remains **allowed**. This is not deny-by-default — it's a blocklist layer on top of an otherwise open proxy.
+
+Monitor what's being blocked:
+```bash
+sudo grep DENIED /var/log/squid/access.log | tail -20
+```
+
+## Step 4: Deny-by-default (optional, advanced)
+
+If you want to allow only known-good domains and block everything else:
+
+1. Build an allowlist from observed traffic:
    ```bash
-   sudo awk '$9 == 200 || $9 == 301 || $9 ~ /^TCP_TUNNEL/ {print $7}' /var/log/squid/access.log \
+   sudo awk '$9 == 200 {print $7}' /var/log/squid/access.log \
      | grep -oP '(?<=://)[^/]+' | sort -u
    ```
-2. Review and edit `/etc/squid/allowlist.txt` — see `references/allowlist.txt` for a starting point covering common OpenClaw domains
-3. Enable deny-by-default in squid.conf — the reference config already has these ACLs commented in; just remove the `#` from the deny-all line
+2. Edit `/etc/squid/allowlist.txt` — use `references/allowlist.txt` as a starting point
+3. Replace `/etc/squid/squid.conf` with `references/squid.conf` (Phase 3 config)
+4. `sudo systemctl restart squid`
 
-Monitor the deny log after flipping:
+## Community blocklists
+
+Updated nightly via cron (installed by `enable-blocking.sh`):
+- [Hagezi DNS Blocklists](https://github.com/hagezi/dns-blocklists) — pro tier + native OS telemetry (Apple, Microsoft, Amazon)
+- [StevenBlack/hosts](https://github.com/StevenBlack/hosts) — unified ads, trackers, malware (~100k stars)
+
+Combined: ~460k unique domains. Run manually anytime:
 ```bash
-sudo grep DENIED /var/log/squid/access.log | tail -50
+sudo bash scripts/update-blocklists.sh
 ```
 
-## Config files
+## Reference files
 
-- `references/squid.conf` — full working config with ssl-bump, ACLs, and logging
-- `references/telemetry-blocklist.conf` — hand-curated list: Datadog, Sentry, Segment, Mixpanel, etc.
+- `references/squid.conf` — Phase 3 deny-by-default config
+- `references/telemetry-blocklist.conf` — hand-curated telemetry blocklist
 - `references/allowlist.txt` — common OpenClaw domains (Anthropic, Telegram, GitHub, Google, npm, etc.)

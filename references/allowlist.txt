@@ -1,0 +1,85 @@
+# OpenClaw Squid allowlist — common domains
+# Copy to /etc/squid/allowlist.txt and extend with your own observed traffic
+# Generated from access logs after 48h monitoring on a typical OpenClaw VM
+# Last updated: 2026-03-06
+
+# --- Telegram ---
+api.telegram.org
+
+# --- Anthropic / Claude ---
+api.anthropic.com
+mcp-proxy.anthropic.com
+
+# --- OpenAI / Codex ---
+api.openai.com
+chatgpt.com
+auth.openai.com
+openai.com
+
+# --- GitHub ---
+github.com
+api.github.com
+raw.githubusercontent.com
+cli.github.com
+codeload.github.com
+objects.githubusercontent.com
+ghcr.io
+uploads.github.com
+avatars.githubusercontent.com
+
+# --- Google APIs (Gmail, Calendar, Drive) ---
+googleapis.com
+www.google.com
+accounts.google.com
+packages.cloud.google.com
+
+# --- Brave Search ---
+api.search.brave.com
+
+# --- npm ---
+registry.npmjs.org
+npmjs.org
+
+# --- Ubuntu / apt ---
+security.ubuntu.com
+us.archive.ubuntu.com
+archive.ubuntu.com
+ubuntu.com
+esm.ubuntu.com
+ppa.launchpadcontent.net
+changelogs.ubuntu.com
+deb.nodesource.com
+
+# --- 1Password ---
+1password.com
+downloads.1password.com
+b5.1password.com
+
+# --- Docker ---
+download.docker.com
+registry-1.docker.io
+auth.docker.io
+production.cloudflare.docker.com
+index.docker.io
+
+# --- Tailscale ---
+pkgs.tailscale.com
+controlplane.tailscale.com
+login.tailscale.com
+tailscale.com
+log.tailscale.com
+
+# --- Homebrew ---
+formulae.brew.sh
+
+# --- jsDelivr (used by blocklist updater) ---
+cdn.jsdelivr.net
+
+# --- Cloudflare ---
+cloudflare.com
+
+# --- Public IP detection ---
+api.ipify.org
+
+# Add your own below — generate candidates with:
+# sudo awk '$9 == 200 {print $7}' /var/log/squid/access.log | grep -oP '(?<=://)[^/]+' | sort -u
